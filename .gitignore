@@ -1,0 +1,21 @@
+# Local environment configuration
+.env
+.env.*
+!.env.example
+.envrc
+
+# Credentials and private keys
+.aws/
+*.pem
+*.key
+
+# Python tooling
+.venv/
+__pycache__/
+
+# Generated artifacts
+artifacts/
+*.zip
+
+# Operating system files
+.DS_Store
