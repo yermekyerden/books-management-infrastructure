@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Sunrise Sprint - Audit processing infrastructure
+
+Parameters:
+  AuditQueueArn:
+    Type: String
+
+  AuditEventsBucketName:
+    Type: String
+
+  LambdaArtifactsBucketName:
+    Type: String
+
+  LambdaArtifactKey:
+    Type: String
+
+Resources:
+  AuditLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/sunrise-sprint-audit
+      RetentionInDays: 7
+
+  AuditRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
+      Policies:
+        - PolicyName: ConsumeAuditMessages
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !Ref AuditQueueArn
+
+        - PolicyName: StoreAuditEvents
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${AuditEventsBucketName}/audit/*
+
+        - PolicyName: WriteApplicationLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/sunrise-sprint-audit:*
+
+  AuditFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: AuditLogGroup
+    Properties:
+      FunctionName: sunrise-sprint-audit
+      Description: Persists book audit events in Amazon S3
+      Runtime: dotnet10
+      Architectures:
+        - x86_64
+      Handler: BooksManagement.Audit::BooksManagement.Audit.Function::HandleAsync
+      Role: !GetAtt AuditRole.Arn
+      MemorySize: 256
+      Timeout: 30
+
+      Code:
+        S3Bucket: !Ref LambdaArtifactsBucketName
+        S3Key: !Ref LambdaArtifactKey
+
+      Environment:
+        Variables:
+          AUDIT_BUCKET_NAME: !Ref AuditEventsBucketName
+
+      LoggingConfig:
+        LogFormat: JSON
+
+      Tags:
+        - Key: Project
+          Value: Sunrise Sprint
+
+  AuditEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !Ref AuditQueueArn
+      FunctionName: !Ref AuditFunction
+      Enabled: true
+      BatchSize: 10
+      MaximumBatchingWindowInSeconds: 0
+
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+      ScalingConfig:
+        MaximumConcurrency: 5
+
+Outputs:
+  AuditFunctionName:
+    Value: !Ref AuditFunction
+
+  AuditFunctionArn:
+    Value: !GetAtt AuditFunction.Arn
+
+  AuditRoleArn:
+    Value: !GetAtt AuditRole.Arn
+
+  AuditEventSourceMappingId:
+    Value: !Ref AuditEventSourceMapping
