@@ -2,9 +2,6 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: Sunrise Sprint - API delivery infrastructure
 
 Parameters:
-  ApiInstanceId:
-    Type: String
-
   ApiRoleName:
     Type: String
 

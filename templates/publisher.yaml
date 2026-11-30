@@ -14,6 +14,13 @@ Parameters:
   LambdaArtifactsBucketName:
     Type: String
 
+  UseLiveAlias:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+
   LambdaArtifactKey:
     Type: String
 
@@ -25,6 +32,7 @@ Parameters:
       - "false"
 
 Conditions:
+  EnableLiveAlias: !Equals [!Ref UseLiveAlias, "true"]
   EnablePublisher: !Equals [!Ref PublisherEnabled, "true"]
 
 Resources:
@@ -175,7 +183,10 @@ Resources:
   PublisherEventSourceMapping:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
-      FunctionName: !Ref PublisherFunction
+      FunctionName: !If
+        - EnableLiveAlias
+        - !Sub ${PublisherFunction.Arn}:live
+        - !Ref PublisherFunction
       EventSourceArn: !Ref BooksStreamArn
 
       Enabled: !If [EnablePublisher, true, false]

@@ -11,8 +11,18 @@ Parameters:
   LambdaArtifactsBucketName:
     Type: String
 
+  UseLiveAlias:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+
   LambdaArtifactKey:
     Type: String
+
+Conditions:
+  EnableLiveAlias: !Equals [!Ref UseLiveAlias, "true"]
 
 Resources:
   AuditLogGroup:
@@ -95,7 +105,10 @@ Resources:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
       EventSourceArn: !Ref AuditQueueArn
-      FunctionName: !Ref AuditFunction
+      FunctionName: !If
+        - EnableLiveAlias
+        - !Sub ${AuditFunction.Arn}:live
+        - !Ref AuditFunction
       Enabled: true
       BatchSize: 10
       MaximumBatchingWindowInSeconds: 0
