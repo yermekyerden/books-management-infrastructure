@@ -134,6 +134,8 @@ Resources:
       Tags:
         - Key: Name
           Value: sunrise-sprint-api
+        - Key: Project
+          Value: Sunrise Sprint
 
 Outputs:
   ApiImageId:
