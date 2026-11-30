@@ -30,7 +30,9 @@ Resources:
                 Action:
                   - s3:PutObject
                   - s3:GetObject
-                Resource: !Sub arn:${AWS::Partition}:s3:::${LambdaArtifactsBucketName}/audit/*
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${LambdaArtifactsBucketName}/audit/*
+                  - !Sub arn:${AWS::Partition}:s3:::${LambdaArtifactsBucketName}/publisher/*
 
         - PolicyName: DeployAuditFunction
           PolicyDocument:
@@ -41,7 +43,9 @@ Resources:
                   - lambda:UpdateFunctionCode
                   - lambda:GetFunctionConfiguration
                   - lambda:PublishVersion
-                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:sunrise-sprint-audit
+                Resource:
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:sunrise-sprint-audit
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:sunrise-sprint-publisher
 
       Tags:
         - Key: Project
