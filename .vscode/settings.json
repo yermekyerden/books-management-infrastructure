@@ -1,13 +1,15 @@
 {
-    "yaml.customTags": [
-        "!Ref scalar",
-        "!GetAtt scalar",
-        "!GetAtt sequence",
-        "!Sub scalar",
-        "!Sub sequence",
-        "!Join sequence",
-        "!Select sequence",
-        "!GetAZs scalar",
-        "!ImportValue scalar"
-    ]
+  "yaml.customTags": [
+    "!Ref scalar",
+    "!GetAtt scalar",
+    "!GetAtt sequence",
+    "!Sub scalar",
+    "!Sub sequence",
+    "!Join sequence",
+    "!Select sequence",
+    "!GetAZs scalar",
+    "!ImportValue scalar",
+    "!Equals sequence",
+    "!If sequence",
+  ]
 }

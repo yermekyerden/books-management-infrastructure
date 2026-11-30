@@ -1,0 +1,247 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Sunrise Sprint - DynamoDB stream audit publisher
+
+Parameters:
+  BooksStreamArn:
+    Type: String
+
+  AuditQueueArn:
+    Type: String
+
+  AuditQueueUrl:
+    Type: String
+
+  LambdaArtifactsBucketName:
+    Type: String
+
+  LambdaArtifactKey:
+    Type: String
+
+  PublisherEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+
+Conditions:
+  EnablePublisher: !Equals [!Ref PublisherEnabled, "true"]
+
+Resources:
+  PublisherFailuresBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+      VersioningConfiguration:
+        Status: Enabled
+
+      Tags:
+        - Key: Project
+          Value: Sunrise Sprint
+
+  PublisherFailuresBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PublisherFailuresBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt PublisherFailuresBucket.Arn
+              - !Sub ${PublisherFailuresBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+                aws:PrincipalIsAWSService: "false"
+
+  PublisherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/sunrise-sprint-publisher
+      RetentionInDays: 7
+
+  PublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
+      Policies:
+        - PolicyName: ReadBookStream
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                Resource: !Ref BooksStreamArn
+
+              - Effect: Allow
+                Action: dynamodb:ListStreams
+                Resource: "*"
+
+        - PolicyName: PublishAuditEvents
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !Ref AuditQueueArn
+
+        - PolicyName: StoreFailedRecords
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt PublisherFailuresBucket.Arn
+                Condition:
+                  StringEquals:
+                    s3:ResourceAccount: !Ref AWS::AccountId
+
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${PublisherFailuresBucket.Arn}/*
+                Condition:
+                  StringEquals:
+                    s3:ResourceAccount: !Ref AWS::AccountId
+
+        - PolicyName: WriteLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${PublisherLogGroup}:log-stream:*
+
+      Tags:
+        - Key: Project
+          Value: Sunrise Sprint
+
+  PublisherFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: sunrise-sprint-publisher
+      Runtime: dotnet10
+      Architectures:
+        - x86_64
+
+      Handler: BooksManagement.Audit.Publisher::BooksManagement.Audit.Publisher.Function::HandleAsync
+
+      Role: !GetAtt PublisherRole.Arn
+
+      MemorySize: 256
+      Timeout: 60
+
+      Code:
+        S3Bucket: !Ref LambdaArtifactsBucketName
+        S3Key: !Ref LambdaArtifactKey
+
+      Environment:
+        Variables:
+          AUDIT_QUEUE_URL: !Ref AuditQueueUrl
+
+      LoggingConfig:
+        LogFormat: JSON
+
+      Tags:
+        - Key: Project
+          Value: Sunrise Sprint
+
+  PublisherEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName: !Ref PublisherFunction
+      EventSourceArn: !Ref BooksStreamArn
+
+      Enabled: !If [EnablePublisher, true, false]
+      StartingPosition: TRIM_HORIZON
+
+      BatchSize: 10
+      MaximumBatchingWindowInSeconds: 0
+      ParallelizationFactor: 1
+
+      MaximumRetryAttempts: 10
+      MaximumRecordAgeInSeconds: 21600
+      BisectBatchOnFunctionError: true
+
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt PublisherFailuresBucket.Arn
+
+  PublisherIteratorAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Audit publisher is falling behind the DynamoDB stream
+      Namespace: AWS/Lambda
+      MetricName: IteratorAge
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PublisherFunction
+
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 300000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  PublisherDestinationFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Lambda failed to preserve discarded stream records
+      Namespace: AWS/Lambda
+      MetricName: DestinationDeliveryFailures
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PublisherFunction
+
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  PublisherFunctionName:
+    Value: !Ref PublisherFunction
+
+  PublisherFunctionArn:
+    Value: !GetAtt PublisherFunction.Arn
+
+  PublisherRoleArn:
+    Value: !GetAtt PublisherRole.Arn
+
+  PublisherFailuresBucketName:
+    Value: !Ref PublisherFailuresBucket
+
+  PublisherEventSourceMappingId:
+    Value: !Ref PublisherEventSourceMapping
