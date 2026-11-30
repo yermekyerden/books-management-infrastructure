@@ -1,0 +1,104 @@
+name: Infrastructure CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infrastructure-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install CloudFormation linter
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install cfn-lint==1.61.0
+
+      - name: Lint templates
+        run: |
+          .venv/bin/cfn-lint \
+            --non-zero-exit-code error \
+            --regions ap-southeast-2 \
+            --template templates/*.yaml
+
+  deploy:
+    name: Deploy foundation
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_PAGER: ""
+      STACK_NAME: sunrise-sprint-foundation
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: GitHubActions-${{ github.run_id }}
+
+      - name: Validate CloudFormation templates
+        run: |
+          for template in templates/*.yaml; do
+            echo "Validating $template"
+
+            aws cloudformation validate-template \
+              --template-body "file://$template" \
+              >/dev/null
+          done
+
+      - name: Verify deployment boundary
+        run: |
+          service_role=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].RoleARN' \
+            --output text)
+
+          if [[ "$service_role" != "None" ]]; then
+            echo "Unexpected CloudFormation service role." >&2
+            exit 1
+          fi
+
+      - name: Deploy foundation
+        run: |
+          aws cloudformation deploy \
+            --template-file templates/foundation.yaml \
+            --stack-name "$STACK_NAME" \
+            --no-fail-on-empty-changeset
+
+      - name: Verify stack status
+        run: |
+          aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].StackStatus' \
+            --output text
