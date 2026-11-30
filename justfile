@@ -13,10 +13,16 @@ login:
 auth:
     aws sts get-caller-identity
 
-# Validate infrastructure templates
+# Validate all CloudFormation templates
 validate:
-    aws cloudformation validate-template --template-body file://templates/foundation.yaml
-    aws cloudformation validate-template --template-body file://templates/compute.yaml
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    for template in templates/*.yaml; do
+        echo "Validating $template"
+        aws cloudformation validate-template \
+            --template-body "file://$template" >/dev/null
+    done
 
 # List infrastructure stacks
 stacks:
@@ -83,3 +89,69 @@ _ec2-power action:
     aws ec2 wait "instance-${target_state}" --instance-ids "$instance_id"
 
     echo "EC2 instance is now $target_state."
+
+# Retrieve the current API instance ID
+instance-id:
+    @aws cloudformation describe-stacks --stack-name sunrise-sprint-compute --query "Stacks[0].Outputs[?OutputKey=='ApiInstanceId'].OutputValue | [0]" --output text
+
+# Open an interactive EC2 shell
+shell:
+    aws ssm start-session --target "$(just instance-id)"
+
+# Forward the private API port to localhost
+tunnel:
+    aws ssm start-session --target "$(just instance-id)" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8080"],"localPortNumber":["18080"]}'
+
+# Inspect both Lambda aliases and event source mappings
+lambda-status:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    for component in audit publisher; do
+        function="sunrise-sprint-$component"
+        output_key="${component^}EventSourceMappingId"
+
+        mapping_id=$(aws cloudformation describe-stacks \
+            --stack-name "$function" \
+            --query "Stacks[0].Outputs[?OutputKey=='$output_key'].OutputValue | [0]" \
+            --output text)
+
+        aws lambda get-alias \
+            --function-name "$function" \
+            --name live \
+            --query '{Alias:AliasArn,Version:FunctionVersion}'
+
+        mapping=$(aws lambda get-event-source-mapping \
+            --uuid "$mapping_id")
+
+        jq '{UUID,State,FunctionArn,LastProcessingResult}' <<< "$mapping"
+
+        jq -e '
+            .State == "Enabled" and
+            (.FunctionArn | endswith(":live"))
+        ' <<< "$mapping" >/dev/null
+    done
+
+# Inspect the audit queue and dead-letter queue
+queues:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    for queue in sunrise-sprint-audit sunrise-sprint-audit-dlq; do
+        echo "=== $queue ==="
+
+        url=$(aws sqs get-queue-url \
+            --queue-name "$queue" --query QueueUrl --output text)
+
+        aws sqs get-queue-attributes \
+            --queue-url "$url" \
+            --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible
+    done
+
+# Inspect Lambda logs
+logs component:
+    aws logs tail "/aws/lambda/sunrise-sprint-{{ component }}" --since 15m
+
+# Run the live API and audit smoke test
+smoke:
+    bash scripts/smoke-test.sh
